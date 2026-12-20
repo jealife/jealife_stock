@@ -1,5 +1,4 @@
 import { Geist, Geist_Mono } from "next/font/google";
-import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 import { SITE_URL, SITE_NAME, jsonLdScript } from "./lib/site";
 import ClientLayout from "./components/ClientLayout";
@@ -152,7 +151,6 @@ export default function RootLayout({ children }) {
         </ThemeProvider>
         {/* Placé dans <body> : entre </html> et <body>, le composant était
             dans une position invalide du document. */}
-        <Analytics />
       </body>
     </html>
   );
