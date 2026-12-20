@@ -1,0 +1,40 @@
+// Hébergement Cloudflare Workers (remplace Vercel), via OpenNext.
+// Avant le premier déploiement, créer dans le compte Cloudflare :
+//   npx wrangler r2 bucket create jealife-stock-cache
+//   npx wrangler d1 create jealife-stock-tags   (puis recopier l'id ci-dessous)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jealife-stock",
+  "main": "custom-worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    { "binding": "WORKER_SELF_REFERENCE", "service": "jealife-stock" }
+  ],
+  // Décodage et redimensionnement des photos envoyées (remplace sharp).
+  "images": { "binding": "IMAGES" },
+  // Cache des pages (ISR) : un bucket R2 à part de celui des photos.
+  "r2_buckets": [
+    { "binding": "NEXT_INC_CACHE_R2_BUCKET", "bucket_name": "jealife-stock-cache" }
+  ],
+  // revalidateTag("supabase") de /api/revalidate.
+  "d1_databases": [
+    {
+      "binding": "NEXT_TAG_CACHE_D1",
+      "database_name": "jealife-stock-tags",
+      "database_id": "A_REMPLACER_PAR_L_ID_D1"
+    }
+  ],
+  // Rafraîchissement des pages en arrière-plan.
+  "durable_objects": {
+    "bindings": [{ "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] }],
+  // Remplacent les crons de vercel.json (heures UTC), voir custom-worker.js.
+  "triggers": { "crons": ["0 3 * * *", "20 3 * * *"] },
+  "observability": { "enabled": true }
+}

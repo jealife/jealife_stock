@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import { MAX_IMAGE_INPUT_BYTES, blurDataURL, imageInfo } from "./image-ops";
 import { r2PublicUrl } from "./r2";
 import { DISPLAY_MAX_EDGE, THUMBNAIL_MAX_EDGE } from "./images";
 import { SAME_IMAGE_HAMMING_THRESHOLD, computeDHash, hammingDistance } from "./moderation";
@@ -58,16 +58,6 @@ export function pathsAreReferenced(service, paths) {
     return urlsAreReferenced(service, paths.map(r2PublicUrl));
 }
 
-/** Dimensions affichées d'une image, rotation EXIF comprise. */
-export function orientedSize(metadata) {
-    const oriented = metadata.autoOrient;
-    if (oriented?.width && oriented?.height) return { width: oriented.width, height: oriented.height };
-    const swap = (metadata.orientation || 1) >= 5;
-    return swap
-        ? { width: metadata.height, height: metadata.width }
-        : { width: metadata.width, height: metadata.height };
-}
-
 /** Deux formats d'image identiques à 2 % près. */
 export function sameAspect(a, b) {
     if (!a.width || !a.height || !b.width || !b.height) return false;
@@ -87,7 +77,7 @@ export function sameAspect(a, b) {
  * Renvoie `{ ok: true, width, height, blurDataURL }` ou
  * `{ ok: false, status, error }`.
  */
-// Formats d'original que `sharp` ne sait pas décoder mais que les
+// Formats d'original que Cloudflare Images peut refuser mais que les
 // téléphones produisent couramment (photos d'iPhone).
 const UNDECODABLE_ORIGINALS = /^image\/(heic|heif)(-sequence)?$/i;
 
@@ -98,8 +88,8 @@ export async function inspectMediaFiles({ isVideo, displayBuffer, thumbBuffer, o
     let thumbMeta;
     try {
         [displayMeta, thumbMeta] = await Promise.all([
-            sharp(displayBuffer).metadata(),
-            sharp(thumbBuffer).metadata(),
+            imageInfo(displayBuffer),
+            imageInfo(thumbBuffer),
         ]);
     } catch {
         return fail(400, "Fichier image illisible ou corrompu.");
@@ -110,11 +100,19 @@ export async function inspectMediaFiles({ isVideo, displayBuffer, thumbBuffer, o
     let width = null;
     let height = null;
     let originalHash = null;
-    if (!isVideo && originalBuffer) {
+    if (!isVideo && originalBuffer && originalBuffer.length > MAX_IMAGE_INPUT_BYTES) {
+        // Au-delà de 20 Mo, Cloudflare Images ne lit pas le fichier : on
+        // retombe sur les dimensions déclarées, recoupées avec la version web.
+        console.warn("[publication] original de plus de 20 Mo, dimensions déclarées retenues");
+    } else if (!isVideo && originalBuffer) {
         try {
-            const originalMeta = await sharp(originalBuffer, { failOn: "none" }).metadata();
-            ({ width, height } = orientedSize(originalMeta));
-            originalHash = await computeDHash(originalBuffer, { orient: true });
+            ({ width, height } = await imageInfo(originalBuffer));
+            // La rotation EXIF n'est pas forcément reflétée par `info()` :
+            // un original en portrait peut être annoncé en paysage.
+            if (!sameAspect(displaySize, { width, height }) && sameAspect(displaySize, { width: height, height: width })) {
+                [width, height] = [height, width];
+            }
+            originalHash = await computeDHash(originalBuffer);
         } catch (error) {
             // HEIC d'iPhone : on retombe sur les dimensions déclarées,
             // recoupées ci-dessous avec la version web. Tout autre fichier
@@ -159,18 +157,24 @@ export async function inspectMediaFiles({ isVideo, displayBuffer, thumbBuffer, o
         return fail(400, "La vignette ne correspond pas à l'image envoyée.");
     }
     if (originalHash && hammingDistance(displayHash, originalHash) > SAME_IMAGE_HAMMING_THRESHOLD) {
-        return fail(400, "Le fichier original ne correspond pas à l'image envoyée.");
+        // Original dont l'orientation EXIF n'aurait pas été appliquée :
+        // on le compare aussi tourné avant de le refuser.
+        let matches = false;
+        for (const rotate of [90, 180, 270]) {
+            const rotated = await computeDHash(originalBuffer, { rotate });
+            if (hammingDistance(displayHash, rotated) <= SAME_IMAGE_HAMMING_THRESHOLD) {
+                matches = true;
+                break;
+            }
+        }
+        if (!matches) return fail(400, "Le fichier original ne correspond pas à l'image envoyée.");
     }
 
-    const blur = await sharp(displayBuffer)
-        .resize(16, 16, { fit: "inside" })
-        .jpeg({ quality: 50 })
-        .toBuffer();
 
     return {
         ok: true,
         width,
         height,
-        blurDataURL: `data:image/jpeg;base64,${blur.toString("base64")}`,
+        blurDataURL: await blurDataURL(displayBuffer),
     };
 }

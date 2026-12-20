@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
-import sharp from "sharp";
+import { computeDHash, imageInfo } from "./image-ops";
 import { DISPLAY_MAX_EDGE } from "./images";
 
 /**
@@ -15,15 +15,14 @@ import { DISPLAY_MAX_EDGE } from "./images";
  *     et n'accepte le ticket que si ces octets sont exactement ceux qui ont
  *     été contrôlés ; sinon, refait tous les contrôles sur le fichier stocké.
  *
- * Contrôles, du moins cher au plus cher : résolution, netteté, doublon,
- * modération IA (nsfw, filigrane, capture d'écran), cette dernière sautée
- * pour les contributeurs de confiance.
+ * Contrôles, du moins cher au plus cher : résolution, doublon, modération
+ * IA (nsfw, flou, filigrane, capture d'écran), cette dernière sautée pour
+ * les contributeurs de confiance.
  */
 
 // Seuils heuristiques, à ajuster une fois qu'on a du recul sur les envois
 // réels (faux positifs/négatifs constatés en production).
 export const MIN_MEGAPIXELS = 5; // aligné sur le minimum affiché par Unsplash
-export const MIN_SHARPNESS_VARIANCE = 45;
 // Volontairement strict (sur 64 bits) : le dHash capture surtout la
 // structure de luminance de l'image, pas son contenu fin. Un seuil trop
 // large peut confondre deux photos différentes mais visuellement proches.
@@ -38,31 +37,7 @@ export const SAME_IMAGE_HAMMING_THRESHOLD = 12;
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || "" });
 
-/**
- * dHash 64 bits : 9×8 en niveaux de gris, un bit par comparaison de deux
- * pixels adjacents sur chaque ligne. Insensible aux petites recompressions,
- * donc plus robuste qu'un hash de fichier pour repérer un doublon.
- * `orient` applique la rotation EXIF (originaux d'appareil photo) ; les
- * dérivés produits par le site sont déjà redressés.
- */
-export async function computeDHash(buffer, { orient = false } = {}) {
-    let pipeline = sharp(buffer, { failOn: "none" });
-    if (orient) pipeline = pipeline.rotate();
-    const { data } = await pipeline
-        .resize(9, 8, { fit: "fill" })
-        .greyscale()
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-
-    let hash = 0n;
-    for (let row = 0; row < 8; row++) {
-        for (let col = 0; col < 8; col++) {
-            hash <<= 1n;
-            if (data[row * 9 + col] < data[row * 9 + col + 1]) hash |= 1n;
-        }
-    }
-    return hash.toString(16).padStart(16, "0");
-}
+export { computeDHash };
 
 /** Nombre de bits différents entre deux empreintes hexadécimales. */
 export function hammingDistance(a, b) {
@@ -75,24 +50,17 @@ export function hammingDistance(a, b) {
     return count;
 }
 
-async function measureSharpness(buffer) {
-    const { channels } = await sharp(buffer)
-        .greyscale()
-        .convolve({ width: 3, height: 3, kernel: [0, 1, 0, 1, -4, 1, 0, 1, 0] })
-        .stats();
-    return channels[0].stdev ** 2;
-}
-
 async function checkContentWithAI(buffer, mimeType) {
     const prompt = `
         Tu es un modérateur pour une banque d'images communautaire (comme Unsplash).
         Analyse cette image et détermine si elle enfreint l'une de ces règles :
         - contenu à caractère sexuel, violent ou choquant (nsfw)
+        - photo nettement floue ou mal mise au point sur tout le sujet (blurry)
         - filigrane, logo de marque ou texte incrusté visible en surimpression (watermark)
         - capture d'écran plutôt qu'une photo ou illustration originale (screenshot)
 
         Réponds UNIQUEMENT avec un objet JSON valide suivant ce format exact :
-        { "nsfw": false, "watermark": false, "screenshot": false, "reason": "" }
+        { "nsfw": false, "blurry": false, "watermark": false, "screenshot": false, "reason": "" }
     `;
 
     const response = await ai.models.generateContent({
@@ -125,7 +93,7 @@ export async function runModerationChecks({ supabase, userId, buffer, mimeType, 
 
     let metadata;
     try {
-        metadata = await sharp(buffer).metadata();
+        metadata = await imageInfo(buffer);
     } catch {
         return fail(400, "Fichier image illisible ou corrompu.");
     }
@@ -151,16 +119,6 @@ export async function runModerationChecks({ supabase, userId, buffer, mimeType, 
             422,
             `Image trop petite (${originalWidth}×${originalHeight}px, ${megapixels.toFixed(1)} Mpx) : ${MIN_MEGAPIXELS} Mpx minimum.`
         );
-    }
-
-    if (!isVideo) {
-        const sharpness = await measureSharpness(buffer);
-        // Journalisé à chaque fois : de quoi ajuster MIN_SHARPNESS_VARIANCE
-        // sur des données réelles.
-        console.log(`[moderation] sharpness=${sharpness.toFixed(1)} threshold=${MIN_SHARPNESS_VARIANCE} result=${sharpness < MIN_SHARPNESS_VARIANCE ? "FAIL" : "PASS"} user=${userId}`);
-        if (sharpness < MIN_SHARPNESS_VARIANCE) {
-            return fail(422, "Cette image semble floue ou mal mise au point. Essayez une prise plus nette.");
-        }
     }
 
     const phash = await computeDHash(buffer);
@@ -204,6 +162,12 @@ export async function runModerationChecks({ supabase, userId, buffer, mimeType, 
 
         if (verdict.nsfw) {
             return fail(422, "Ce contenu ne respecte pas nos règles de publication.");
+        }
+        // Netteté : jugée par l'IA depuis le passage sur Cloudflare Workers,
+        // où la mesure locale (sharp) n'est plus possible. Ne vise que les
+        // photos, une trame de vidéo est souvent un peu floue.
+        if (verdict.blurry && !isVideo) {
+            return fail(422, "Cette image semble floue ou mal mise au point. Essayez une prise plus nette.");
         }
         if (verdict.watermark) {
             return fail(422, "Cette image semble comporter un filigrane, un logo ou du texte incrusté. Envoyez une version sans surimpression.");

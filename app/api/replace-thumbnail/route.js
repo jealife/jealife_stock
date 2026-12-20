@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import { imageInfo } from "../../lib/image-ops";
 import { NextResponse } from "next/server";
 import { SUPABASE_URL, SUPABASE_KEY, bearerToken, userClient, serviceClient, readPremiumFiles } from "../../lib/server-supabase";
 import { r2Configured, r2PublicUrl, r2KeyFromUrl, readR2Object, deleteR2Objects } from "../../lib/r2";
@@ -88,8 +88,8 @@ export async function POST(request) {
         }
 
         const [displayMeta, thumbMeta] = await Promise.all([
-            sharp(displayFile.buffer).metadata(),
-            sharp(thumbFile.buffer).metadata(),
+            imageInfo(displayFile.buffer),
+            imageInfo(thumbFile.buffer),
         ]);
         const [displayHash, thumbHash] = await Promise.all([
             computeDHash(displayFile.buffer),
