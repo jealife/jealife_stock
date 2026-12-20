@@ -1,0 +1,8 @@
+# Hébergement Netlify (remplace Vercel, bloqué sur le plan Hobby).
+# Netlify détecte Next.js et installe son adaptateur tout seul.
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "24"

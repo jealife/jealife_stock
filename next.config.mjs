@@ -1,5 +1,5 @@
 // En-têtes de sécurité posés sur toutes les réponses. Pas de Content-Security-
-// Policy stricte : Turnstile, Supabase, R2 et Vercel Analytics chargent depuis
+// Policy stricte : Turnstile, Supabase, et R2 chargent depuis
 // plusieurs domaines, et une politique trop large n'apporterait rien.
 const SECURITY_HEADERS = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -33,6 +33,13 @@ const nextConfig = {
   },
 
   images: {
+    // Les photos sont déjà redimensionnées et converties en WebP à l'envoi
+    // (2400 px pour l'affichage, 800 px pour la vignette, voir
+    // app/lib/images.js). Les servir telles quelles depuis R2 évite de
+    // repasser par l'optimiseur de l'hébergeur : c'est ce compteur
+    // (transformations d'images) qui épuise les offres gratuites.
+    unoptimized: true,
+
     // AVIF puis WebP : à qualité perçue égale, une AVIF pèse environ 30 % de
     // moins qu'une JPEG. Sur un forfait mobile gabonais, cela se voit.
     formats: ["image/avif", "image/webp"],
